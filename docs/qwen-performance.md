@@ -53,7 +53,7 @@
 
 三到四列提示词共享一行权重。单列或双列时，把量化输出行平分给 HP0 和 HP2，两个读引擎各自连续取数，左右两对乘加通路各算一组行。这样同时生成两个不同行的结果。PS 在同一个 KV 组内按向量填满两个浮点注意力通路。板上只有一个 Qwen 请求在运行。HP0/HP1 和 HP2/HP3 分别连接两个 DDR 控制器端口。[AMD DDR 控制器连接说明](https://docs.amd.com/r/en-US/ug1145-sdk-system-performance/Evaluating-DDR-Controller-Settings)
 
-本次 A 槽固件 `bdf7ca62b59d` 的 Qwen 时钟为 110 MHz，使用 33,832 个 LUT、72 个 BRAM Tile 和 215 个 DSP。125 MHz 初次布线未满足建立时间。用对应 110 MHz Clocking Wizard 的两项 MMCM 参数重用同一布线，并核对生成时钟、保持时间、硬件描述中的 BIT。最终 WNS 0.467 ns、WHS 0.010 ns。重建此物理变体时，用 `AIOT_QWEN_ROUTE_125=1` 运行本提交的 BD 脚本保留原布线，然后清除此变量，生成 110 MHz 工程的硬件描述，再在 Vivado 中执行 `hardware/qwen/reclock-dual.tcl`。只导出通过时序的位流。
+本次 A 槽固件 `bdf7ca62b59d` 的 Qwen 时钟为 110 MHz，使用 33,832 个 LUT、72 个 BRAM Tile 和 215 个 DSP。125 MHz 初次布线未满足建立时间。用对应 110 MHz Clocking Wizard 的两项 MMCM 参数重用同一布线，并核对生成时钟、保持时间、硬件描述中的 BIT。最终 WNS 0.467 ns、WHS 0.010 ns。重建此物理变体时，用 `AIOT_QWEN_ROUTE_125=1` 运行 [76006e9 的 BD 脚本](https://github.com/Kevinn6366/AIOT-LED/blob/76006e9/hardware/panel.tcl)保留原布线，然后清除此变量，生成 110 MHz 工程的硬件描述，再在 Vivado 中执行 `hardware/qwen/reclock-dual.tcl`。只导出通过时序的位流。
 
 两轮 PL 首字分别为 9.82、9.83 秒；速度为 1.864、1.863 token/s。两轮 PS 首字均为 24.82 秒；速度为 1.040、1.040 token/s。回答一致，PL 的 24 层和十类运算都有回读。最后一个解码图的词表输出由约 258 毫秒降到 96 毫秒，FFN gate、up 分别由约 200 毫秒降到 73 毫秒。[双端口原始网页记录](qwen-dual-comparison.json)
 
@@ -62,3 +62,26 @@
 在 110 MHz 下用四个 HP 端口同时读取四组输出行，单 token 可以占用全部四条量化通路。该实验通过 C 仿真和 Vivado 布线时序检查。写入 B 槽后，Qwen 预热期间板卡多次重启，未取得有效的四端口网页速度。切回经回读校验的双端口 A 槽后也观察到 COM3 短时掉线，故障原因未确定。四端口位流、HDF 和源码保存在[实验分支](https://github.com/Kevinn6366/AIOT-LED/tree/5050173)。
 
 双端口固件恢复后，LD4 的 GPIO 回读、四路 PL 数字输出、双 RGB 的独立设定与同步变色，以及两组 ZyboGPT 向量再次通过。额外长题在返回部分正文后中断，14:15:27 又观察到 COM3 掉线。长题没有完整的结束帧，不报告其延迟或生成速度。上表的双端口两轮短题是先前完成且有完整回包的测试。
+
+## 75 MHz 四路并行上板实测（2026-11-29）
+
+ZYBO Z7-20 仅由 USB 供电。本机 Edge 访问 `/llm`，板上使用相同的 Qwen2.5-0.5B-Instruct Q4_0 和 SDK ELF。一次只运行一个请求。每个固件先预热权重，再按 PL、PS、PL、PS 测试。表中的首字是从点击发送到出现第一个可见字符的时间，生成速度来自板端返回的 token/s。
+
+单 token 解码把 64 个输出行分为四组，HP0 至 HP3 各取 16 行的权重，同时使用四条乘加通路。双列按两组输出行、每组两列分配，四列提示词共用一行权重。浮点注意力按行流式计算。矩阵核和四个 HP 端口工作在 75 MHz，控制及计数保持 50 MHz。Vivado 布线使用 36,436 LUT、79 BRAM Tile、204 DSP，WNS 1.301 ns、WHS 0.012 ns。HDF 内嵌位流与发布 BIT 的 SHA-256 相同，为 `f8baa40062fd8e30c066ca8d4ac77d4e4c849d44598b774e51f6ffc362a044be`。
+
+试启动固件为 `bb83e43fe2ba`。短题为“一盏红灯加两盏绿灯，一共有几盏灯？”，42 个提示 token，回答 17 个 token，各轮回答完全相同。四路 PL 每轮 24,779 次调用，覆盖 24 层和全部十种矩阵，纯 PS 调用为零。四路最后一个解码图中，FFN gate 和 up 各约 37 ms，双端口各约 73 ms；四路注意力分数与加权求和各约 12 ms，双端口各约 37 ms。以上均为调用窗口，包含等待时间。[四路短题原始回包](qwen-flow75-short.json)
+
+长题为“请用两句话解释为什么红绿灯能让路口更安全。”四路两轮首字为 7.87、7.84 秒，生成速度为 2.327、2.326 token/s，两次均达到 80 token 输出上限，正文出现重复。纯 PS 两次在 21 token 时正常结束。四个请求均收到结束帧，测试期间启动 ID 持续为 `979bbcad-e4ba-49ef-99a6-5cc5566b00f2`。由于输出不同，严格等量对照检查报错。这组仅用于长答运行和内容核对，速度比采用短题。灯控、双 RGB 和两组 ZyboGPT 续写测试通过。[四路长题原始回包](qwen-flow75-long.json)
+
+| 同题，两轮均值 | 首字（秒） | 生成（token/s） |
+| --- | ---: | ---: |
+| 四路 PL（75 MHz） | 8.250 | 2.634 |
+| 双端口 PL（110 MHz） | 9.835 | 1.865 |
+| 纯 PS（四路固件） | 24.775 | 1.041 |
+| 纯 PS（双端口固件） | 24.525 | 1.053 |
+
+[同日双端口短题原始回包](qwen-dual-retest.json)
+
+同日切回 110 MHz 双端口 A 槽后，长题也完成了两轮。两个 PL 版本对该题逐字一致，均在 80 token 上限停止；两个固件的纯 PS 均生成相同的 21 token。两种 PL 与纯 PS 的文本差异在旧版已能复现。[双端口长题原始回包](qwen-dual-long-retest.json)
+
+正式 B 槽固件为 `1af801232886`，SD 回读 FIT SHA-256 为 `b539be653f9b5cfafb3decd1d44aa2a42e6a35930ef106cb9282c32bacca6d90`。软件重启后两轮 PL 平均首字 8.21 秒、2.652 token/s，纯 PS 为 24.38 秒、1.058 token/s。随后再测一次长题，7.81 秒出现首字、2.338 token/s，达到 80 token 上限。请求前后板端 uptime 从 219 秒增至 261 秒，启动 ID 相同。A 槽保留双端口固件。[正式版短题](qwen-flow75-production.json) · [正式版长题与请求前后状态](qwen-flow75-production-long.json)

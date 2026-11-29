@@ -26,7 +26,7 @@ function refresh() {
   const route = [['浏览器', location.hostname], ['板端服务', chat ? 'Bottle → llama.cpp' : 'Bottle → FIFO → gpt.elf']];
   if (chat) {
     route.push(['权重映射', 'SD → DDR · Q4_0 / Q8_0']);
-    route.push(mixed ? ['24 层矩阵与输出头', 'DDR ⇄ AXI HP0 ⇄ PL'] : ['矩阵推理', 'PS · Cortex-A9 × 2']);
+    route.push(mixed ? ['24 层矩阵与输出头', 'DDR ⇄ AXI HP ⇄ PL'] : ['矩阵推理', 'PS · Cortex-A9 × 2']);
   } else route.push(['寄存器读写', 'UIO → AXI-Lite'], ['字符推理核', 'PL · BRAM · 50 MHz']);
   $('route').replaceChildren(...route.map(([name, info]) => {
     const li = node('li', name); li.append(node('small', info)); return li;
