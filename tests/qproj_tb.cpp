@@ -96,7 +96,55 @@ static bool four_row_ports() {
     return true;
 }
 
+// A large positive and negative product bracket a subnormal. FP32
+// partial sums lose the middle term. The exact dot must retain its bit.
+static bool exact_cancellation() {
+    const unsigned width=64, stride=32, rows=67;
+    std::vector<uint64_t> mem(4096,0);
+    unsigned input=stride*rows, output=input+2*stride;
+    mem[input]=0x3c00ull<<32|0x7bff;
+    mem[input+1]=0x7bff;
+    mem[input+stride]=0xbc00ull<<32|0x7bff;
+    mem[input+stride+1]=0x7bff;
+    for (unsigned r=0;r<rows;++r) {
+        mem[r*stride]=1ull<<32|0x7bff;
+        mem[r*stride+1]=0xfbff;
+    }
+    qwen_qproj(mem.data(),mem.data(),mem.data(),mem.data(),0,input,output,width,rows,2,3);
+    for (unsigned r=0;r<rows;++r)
+        if (mem[output+r]!=0xb380000033800000ull) {std::printf("exact row %u: %08x %08x\n",r,(unsigned)mem[output+r],(unsigned)(mem[output+r]>>32)); return false;}
+    return true;
+}
+
+// Four queries share one matrix. An even width not divisible by eight,
+// 67 rows, and halfway-to-even values exercise row tails and output packing.
+static bool exact_four_heads() {
+    const unsigned width=18, stride=width/2, rows=67;
+    const unsigned input=stride*rows, output=input+4*stride;
+    std::vector<uint64_t> mem(output+rows*2+1,0);
+    for (unsigned c=0;c<4;++c) {
+        const uint64_t sign=c&1 ? 0x8000u : 0;
+        const uint64_t one=(c&2) ? 0x4000u : 0x3c00u;
+        mem[input+c*stride]=((sign|one)<<32)|(sign|one);
+        mem[input+c*stride+1]=sign|one;
+    }
+    for (unsigned r=0;r<rows;++r) {
+        mem[r*stride]=1ull<<32|0x3c00u;
+        mem[r*stride+1]=(r&1) ? 2u : 0u;
+    }
+    qwen_qproj(mem.data(),mem.data(),mem.data(),mem.data(),0,input,output,width,rows,4,3);
+    for (unsigned r=0;r<rows;++r) {
+        uint32_t expected=(r&1) ? 0x3f800002u : 0x3f800000u;
+        for (unsigned c=0;c<4;++c) {
+            uint32_t got=mem[output+2*r+c/2]>>(32*(c%2));
+            if (got!=((expected+(c&2 ? 0x00800000u : 0))|((c&1)<<31))) return false;
+        }
+    }
+    return mem.back()==0;
+}
+
 int main() {
+    if (!exact_four_heads() || !exact_cancellation()) return 1;
     if (!half_scales() || !four_row_ports()) return 1;
     for (unsigned c=1;c<=2;++c)
         if (!run(896,65,c,0)||!run(4864,7,c,0)||!run(896,67,c,1)||!run(512,64,c,2)) return 1;

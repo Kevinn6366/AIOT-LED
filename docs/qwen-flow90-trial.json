@@ -1,0 +1,32 @@
+{
+  "completed_log": [
+    "PASS: LD4 on/off GPIO readback",
+    "PASS: four digital outputs, switch modes and both RGB setpoints",
+    "PASS: synchronized rainbow, 12 distinct colors, manual settings restored",
+    "PASS 'ROMEO:' '\\n\\nCHestry, yool ' 596967 PL cycles",
+    "PASS 'JULIET:' '\\n\\n\\n\\n\\n\\n\\n\\n\\n\\nSongrt' 629178 PL cycles",
+    "pl 7.58 2.8937771025631203 一盏红灯加两盏绿灯，一共有三盏灯。",
+    "ps 24.55 1.0423249536334007 一盏红灯加两盏绿灯，一共有三盏灯。",
+    "pl 7.52 2.8840498302736677 一盏红灯加两盏绿灯，一共有三盏灯。",
+    "ps 23.42 1.0306093934451475 红绿灯能提高路口的交通效率，减少交通拥堵，从而提高道路通行能力。",
+    "pl 7.16 2.8595043798075417 红绿灯能提高路口的交通效率，减少交通拥堵，从而提高道路通行能力。"
+  ],
+  "result": "stream interrupted on subsequent question; U-Boot seen",
+  "after_restart": {
+    "kernel": "4.19.0-xilinx-v2019.1",
+    "qproj": false,
+    "ps": true,
+    "gpt": true,
+    "uptime": 38,
+    "uio": true,
+    "boot_id": "c2115bec-bbff-4e67-a2d8-c154250c94b4",
+    "card": true,
+    "ld4": false,
+    "stage": "ready",
+    "qwen": false,
+    "pl": true,
+    "version": "b39eae12fab5",
+    "next_slot": "b",
+    "qmat": true
+  }
+}

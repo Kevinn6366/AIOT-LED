@@ -1,4 +1,4 @@
-/* Board-specific backend for ggml MUL_MAT. Only ggml thread zero owns HP0. */
+/* Board-specific backend for ggml MUL_MAT. Only ggml thread zero submits work to the PL kernel. */
 #include <fcntl.h>
 #include <inttypes.h>
 #include <sys/mman.h>
@@ -151,8 +151,8 @@ static void qall_matmul(const struct ggml_tensor *w, const void *x,
     GGML_ASSERT(kind==9 || (layer>=0 && layer<QLAYERS));
     unsigned offset=fp ? QDYNAMIC : qresident(w,wide);
     bool verify=qkind[kind]==0;
-    // All query heads in a GQA group have the same K/V matrix. Fill both
-    // physical attention lanes even during single-token decode.
+    // All query heads in a GQA group share one K/V matrix. A group of seven
+    // heads uses batches of four and three during single-token decode.
     const int queries_per_weight=heads/w->ne[2];
     const int vectors=queries_per_weight*columns;
     for (int wh=0; wh<w->ne[2]; ++wh) {
@@ -160,10 +160,10 @@ static void qall_matmul(const struct ggml_tensor *w, const void *x,
         if (fp) {
             for (int r=0;r<rows;++r) {
                 const ggml_fp16_t *row=(const ggml_fp16_t *)(src+r*w->nb[1]);
-                for (int k=0;k<width;++k) qmem[QDYNAMIC/4+r*width+k]=qbits(GGML_FP16_TO_FP32(row[k]));
+                for (int k=0;k<width;++k) qmem[QDYNAMIC/4+r*width+k]=row[k];
             }
         }
-        const int batch=fp ? 2 : 4;
+        const int batch=4;
         for (int first=0;first<vectors;first+=batch) {
             const int group=vectors-first<batch ? vectors-first : batch;
             const unsigned char *input[4];
@@ -178,10 +178,10 @@ static void qall_matmul(const struct ggml_tensor *w, const void *x,
                 output[j]=(float *)((char *)out->data+h*out->nb[2]+c*out->nb[1]);
                 if (fp) {
                     const ggml_fp16_t *half=(const ggml_fp16_t *)v;
-                    for (int k=0;k<width;++k) qmem[QINPUT/4+j*width+k]=qbits(GGML_FP16_TO_FP32(half[k]));
+                    for (int k=0;k<width;++k) qmem[QINPUT/4+j*width+k]=half[k];
                 } else qpack(qmem+QINPUT/4+j*(width/32)*10,v,width/32,true);
             }
-            qlaunch(offset,width,rows,group,fp ? 2 : wide ? 1 : 0,kind);
+            qlaunch(offset,width,rows,group,fp ? 3 : wide ? 1 : 0,kind);
             for (int j=0;j<group;++j) {
                 float *y=output[j];
                 for (int r=0;r<rows;++r) {

@@ -23,25 +23,26 @@ def main():
         page.wait_for_function("document.querySelector('#online').classList.contains('live')")
         before = page.request.get(url + '/api/system').json()
         runs = []
+        target = root / 'build/qwen/demo-questions.json'
+        def record(mode, prompt):
+            result = ask(page, mode, prompt)
+            after = page.request.get(url + '/api/system').json()
+            assert before['boot_id'] == after['boot_id'], 'board restarted'
+            runs.append(result)
+            target.write_text(json.dumps(dict(board=before, after=after, runs=runs),
+                                         ensure_ascii=False, indent=2), encoding='utf8')
+            print(mode, result['first_s'], result['timings']['predicted_per_second'],
+                  result['answer'], flush=True)
+            assert result['answer'].strip() and not result['limited'], 'answer failed to finish'
+
         if benchmark:
             ask(page, 'ps', '只回答数字：一加一等于几？')
             explanation = '请用两句话解释为什么红绿灯能让路口更安全。'
             for mode, prompt in [('pl', question), ('ps', question), ('pl', question),
                                  ('ps', explanation), ('pl', explanation)]:
-                result = ask(page, mode, prompt)
-                assert page.request.get(url + '/api/system').json()['boot_id'] == before['boot_id']
-                runs.append(result)
-                print(mode, result['first_s'], result['timings']['predicted_per_second'],
-                      result['answer'], flush=True)
-        runs.extend(ask(page, 'pl', prompt) for prompt in questions)
-        after = page.request.get(url + '/api/system').json()
-        target = root / 'build/qwen/demo-questions.json'
-        target.write_text(json.dumps(dict(board=before, after=after, runs=runs),
-                                     ensure_ascii=False, indent=2), encoding='utf8')
-        assert before['boot_id'] == after['boot_id'], 'board restarted'
-        for result in runs:
-            print(result['question'], result['answer'], flush=True)
-            assert result['answer'].strip() and not result['limited'], 'answer failed to finish'
+                record(mode, prompt)
+        for prompt in questions:
+            record('pl', prompt)
         browser.close()
 
 

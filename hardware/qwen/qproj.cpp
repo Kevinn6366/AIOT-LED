@@ -223,9 +223,90 @@ static void attention_tile(const Word *weights, const Word x[4][760],
     finish_rows(tails,result,stride,rows,false,false,false);
 }
 
-// Addresses are physical 64-bit word indices in the reserved HP0 window.
+typedef ap_int<96> ExactSum;
+
+// A finite binary16 product is an integer multiple of 2^-48. Even 512
+// maximum products fit in 90 signed bits. Keep small residuals when large products cancel within a row.
+static ExactSum half_product(unsigned a, unsigned b, ap_uint<3>& special) {
+#pragma HLS INLINE
+    ap_uint<5> ea=(a>>10)&31, eb=(b>>10)&31;
+    ap_uint<11> ma=(a&1023)|(ea!=0 ? 1024 : 0);
+    ap_uint<11> mb=(b&1023)|(eb!=0 ? 1024 : 0);
+    bool negative=((a^b)&32768)!=0;
+    if (ea==31 || eb==31) {
+        bool nan=(ea==31 && (a&1023)) || (eb==31 && (b&1023)) || !ma || !mb;
+        special=nan ? 4 : negative ? 2 : 1;
+        return 0;
+    }
+    special=0;
+    unsigned shift=(ea ? ea.to_uint()-1 : 0)+(eb ? eb.to_uint()-1 : 0);
+    ap_uint<22> product=ma*mb;
+    ExactSum aligned=ExactSum(product)<<shift;
+    return negative ? ExactSum(-aligned) : aligned;
+}
+
+static uint32_t round_attention(ExactSum sum, ap_uint<3> special) {
+    if (special) {
+        if (special==1) return 0x7f800000u;
+        if (special==2) return 0xff800000u;
+        return 0x7fc00000u;
+    }
+    if (!sum) return 0;
+    ap_uint<96> magnitude=sum<0 ? ExactSum(-sum) : sum;
+    unsigned leading=magnitude.countLeadingZeros();
+    ap_uint<96> normalized=magnitude<<leading;
+    uint32_t mantissa=normalized.range(95,72).to_uint();
+    if (normalized[71] && (normalized.range(70,0)!=0 || (mantissa&1))) ++mantissa;
+    unsigned exponent=174-leading+(mantissa>>24);
+    return (sum<0 ? 0x80000000u : 0)|(exponent<<23)|(mantissa&0x7fffffu);
+}
+
+// Each DDR word holds two native binary16 operands in the low half of its
+// two 32-bit lanes. Return the usual packed FP32 values to ggml.
+static void exact_rows(hls::stream<Word>& words,const Word x[4][760],
+                            Word result[128],unsigned stride,unsigned rows,bool four) {
+    for (unsigned row=0;row<rows;++row) {
+        ExactSum sums[4];
+        ap_uint<3> flags[4];
+#pragma HLS ARRAY_PARTITION variable=sums complete
+#pragma HLS ARRAY_PARTITION variable=flags complete
+        for (unsigned c=0;c<4;++c) {
+#pragma HLS UNROLL
+            sums[c]=0;
+            flags[c]=0;
+        }
+        for (unsigned j=0;j<stride;++j) {
+#pragma HLS PIPELINE II=2
+            Word w=words.read();
+            for (unsigned c=0;c<4;++c) {
+#pragma HLS UNROLL
+                Word a=x[c][j];
+                ap_uint<3> low_flags,high_flags;
+                ExactSum low=half_product(w,a,low_flags);
+                ExactSum high=half_product(w>>32,a>>32,high_flags);
+                sums[c]+=low+high;
+                flags[c]|=low_flags|high_flags;
+            }
+        }
+        unsigned dst=four ? row*2 : row;
+        result[dst]=((Word)round_attention(sums[1],flags[1])<<32)|round_attention(sums[0],flags[0]);
+        if (four) result[dst+1]=((Word)round_attention(sums[3],flags[3])<<32)|round_attention(sums[2],flags[2]);
+    }
+}
+
+static void exact_attention(const Word *weights,const Word x[4][760],
+                            Word result[128],unsigned stride,unsigned rows,bool four) {
+#pragma HLS DATAFLOW
+    hls::stream<Word> words;
+#pragma HLS STREAM variable=words depth=32
+    fetch(weights,rows*stride,words);
+    exact_rows(words,x,result,stride,rows,four);
+}
+
+// Addresses are physical 64-bit word indices in the reserved DDR window.
 // Formats 0 and 1 use Q4_0 or Q8_0 weights and Q8_0 activations.
 // Format 2 consumes packed pairs of FP32 values for attention score/value products.
+// Format 3 takes pairs of native binary16 inputs and supports four query heads.
 void qwen_qproj(Word *mem, const Word *mem2, const Word *mem1, const Word *mem3,
                 unsigned weight, unsigned input, unsigned output,
                 unsigned width, unsigned rows, unsigned cols, unsigned format) {
@@ -241,10 +322,10 @@ void qwen_qproj(Word *mem, const Word *mem2, const Word *mem1, const Word *mem3,
 #pragma HLS INTERFACE s_axilite port=rows bundle=control offset=0x30
 #pragma HLS INTERFACE s_axilite port=cols bundle=control offset=0x38
 #pragma HLS INTERFACE s_axilite port=format bundle=control offset=0x40
-    if (!width || width>4864 || !rows || rows>151936 || !cols || cols>4 || (format==2 && cols>2) || format>2) return;
+    if (!width || width>4864 || !rows || rows>151936 || !cols || cols>4 || (format==2 && cols>2) || format>3) return;
     const unsigned blocks=width/32;
-    const unsigned stride=format==2 ? width/2 : (blocks/4)*(format==0 ? 9 : 17);
-    const unsigned xs=format==2 ? width/2 : blocks*5;
+    const unsigned stride=format>=2 ? width/2 : (blocks/4)*(format==0 ? 9 : 17);
+    const unsigned xs=format>=2 ? width/2 : blocks*5;
     Word x[4][760];
 #pragma HLS ARRAY_PARTITION variable=x complete dim=1
 #pragma HLS ARRAY_PARTITION variable=x cyclic factor=5 dim=2
@@ -252,7 +333,7 @@ void qwen_qproj(Word *mem, const Word *mem2, const Word *mem1, const Word *mem3,
 #ifndef __SYNTHESIS__
     memset(x,0,sizeof(x));
 #endif
-    if ((format!=2 && width%128) || !stride || stride>760 || xs>760 || (format==2 && stride>256)) return;
+    if ((format<2 && width%128) || !stride || stride>760 || xs>760 || (format>=2 && stride>256)) return;
     bool four=cols>2;
     for (unsigned c=0;c<cols;++c) {
         for (unsigned i=0;i<xs;++i) {
@@ -267,7 +348,8 @@ void qwen_qproj(Word *mem, const Word *mem2, const Word *mem1, const Word *mem3,
     for (unsigned first=0;first<rows;first+=64) {
         unsigned n=rows-first<64 ? rows-first : 64;
         const Word *tile=mem+weight+first*stride;
-        if (format==2) attention_tile(tile,x,result,stride,n);
+        if (format==3) exact_attention(tile,x,result,stride,n,four);
+        else if (format==2) attention_tile(tile,x,result,stride,n);
         else {
             bool split=!four && !(n&1);
             bool quad=cols==1 && !(n&3);
