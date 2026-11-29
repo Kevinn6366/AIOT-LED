@@ -68,7 +68,8 @@ def register(app):
         try:
             prompt = PREFIX + question.strip() + '<|im_end|>\n<|im_start|>assistant\n'
             body = json.dumps(dict(prompt=prompt, n_predict=80, temperature=0,
-                                   stream=True, cache_prompt=True, aiot_ps=backend == 'ps', stop=['<|im_end|>']))
+                                   stream=True, cache_prompt=True, top_k=1, samplers=['top_k'],
+                                   frequency_penalty=0.12, aiot_ps=backend == 'ps', stop=['<|im_end|>']))
             conn.request('POST', '/completion', body, {'Content-Type': 'application/json'})
             upstream = conn.getresponse()
             if upstream.status != 200:
