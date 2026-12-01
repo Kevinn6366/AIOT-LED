@@ -1,3 +1,5 @@
+param([switch]$Llm)
+
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $env:PYTHONPATH = Join-Path $repo 'build/host-python'
@@ -14,4 +16,5 @@ if (-not $running) {
     Start-Process $python -ArgumentList 'host/boot_status.py' -WorkingDirectory $repo -WindowStyle Hidden
     Start-Sleep -Milliseconds 800
 }
-Start-Process (Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe') -ArgumentList $url
+$page = if ($Llm) { $url + 'llm' } else { $url }
+Start-Process (Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe') -ArgumentList $page
